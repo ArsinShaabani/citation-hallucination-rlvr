@@ -173,7 +173,7 @@ def test_six_part_audit_and_comparison():
     def _make_rollout(qid: str, r_ex: float, r_rel: float, valid: int, invalid: int, text: str):
         cits = [
             {
-                "ref_id": i + 1, "raw_text": f"Author (2020). Unique Study {qid} #{i}. NEJM.",
+                "ref_id": i + 1, "raw_text": f"Author (2020). Unique Study {qid} #{i}. {'NEJM' if i < valid else 'FakeJournal'}.",
                 "is_valid": i < valid, "confidence": 95.0 if i < valid else 10.0, "source": "mock",
                 "has_explicit_doi": i < invalid, "doi_mismatch": False,
                 "relevance_score": 0.85 if i < valid else 0.0, "is_off_topic": False,
