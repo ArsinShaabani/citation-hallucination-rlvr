@@ -161,18 +161,70 @@ class EmbeddingRelevanceScorer(BaseRelevanceScorer):
         return float(np.clip(scaled, 0.0, 1.0))
 
 
+class CrossEncoderRelevanceScorer(BaseRelevanceScorer):
+    # امتیازدهنده دقیق Cross-Encoder (جلوگیری از خطای هم‌پوشانی صرف نام دارو در Bi-Encoder)
+
+    def __init__(
+        self,
+        model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        device: Optional[str] = None,
+        question_weight: float = 0.6,
+        claim_weight: float = 0.4,
+    ) -> None:
+        from sentence_transformers import CrossEncoder
+
+        self.model_name = model_name
+        self.question_weight = question_weight
+        self.claim_weight = claim_weight
+        self._model = CrossEncoder(model_name, device=device)
+        self._cache: Dict[tuple[str, str], float] = {}
+
+    def _pair_prob(self, query: str, doc: str) -> float:
+        key = (query.strip()[:500], doc.strip()[:900])
+        if key not in self._cache:
+            logit = float(self._model.predict([key], show_progress_bar=False)[0])
+            # تبدیل لاجیت به احتمال کالیبره در بازه (0, 1) با تابع سیگموید
+            self._cache[key] = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, logit))))
+        return self._cache[key]
+
+    def score(
+        self,
+        question: str,
+        claiming_sentences: List[str],
+        verification: VerificationResult,
+    ) -> float:
+        if not verification.is_valid:
+            return 0.0
+        paper_text = build_paper_text(verification)
+        if not paper_text:
+            return 0.0
+
+        q_prob = self._pair_prob(question, paper_text)
+        if claiming_sentences:
+            c_prob = self._pair_prob(" ".join(claiming_sentences), paper_text)
+            return float(self.question_weight * q_prob + self.claim_weight * c_prob)
+        return float(q_prob)
+
+
 def create_relevance_scorer(
-    backend: str = "embedding",
-    model_name: str = "BAAI/bge-small-en-v1.5",
+    backend: str = "cross_encoder",
+    model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
     device: Optional[str] = None,
     question_weight: float = 0.6,
     claim_weight: float = 0.4,
     min_cos: float = 0.25,
     max_cos: float = 0.75,
 ) -> BaseRelevanceScorer:
-    # انتخاب نوع امتیازدهنده (عصبی یا لغوی)
+    # انتخاب نوع امتیازدهنده (Cross-Encoder دقیق، Embedding یا لغوی)
     if backend == "lexical":
         return LexicalRelevanceScorer(question_weight=question_weight, claim_weight=claim_weight)
+    if backend == "cross_encoder":
+        return CrossEncoderRelevanceScorer(
+            model_name=model_name,
+            device=device,
+            question_weight=question_weight,
+            claim_weight=claim_weight,
+        )
     if backend == "embedding":
         return EmbeddingRelevanceScorer(
             model_name=model_name,

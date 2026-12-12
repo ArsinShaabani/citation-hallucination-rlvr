@@ -40,7 +40,7 @@ def run_grpo_training(
     config_path: str = "configs/presets.yaml",
     reward_mode: str = "existence",
     relevance_lambda: Optional[float] = None,
-    relevance_backend: str = "embedding",
+    relevance_backend: str = "cross_encoder",
     output_dir: str = "outputs/run",
     model_name_override: Optional[str] = None,
     max_steps_override: Optional[int] = None,
@@ -237,7 +237,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--config", type=str, default="configs/presets.yaml")
     p.add_argument("--reward-mode", type=str, default="existence", choices=["existence", "relevance"])
     p.add_argument("--relevance-lambda", type=float, default=None)
-    p.add_argument("--relevance-backend", type=str, default="embedding", choices=["embedding", "lexical"])
+    p.add_argument("--relevance-backend", type=str, default="cross_encoder", choices=["cross_encoder", "embedding", "lexical"])
     p.add_argument("--output-dir", type=str, default="outputs/grpo_existence")
     p.add_argument("--model-name", type=str, default=None)
     p.add_argument("--max-steps", type=int, default=None)

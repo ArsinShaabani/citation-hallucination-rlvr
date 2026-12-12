@@ -96,7 +96,7 @@ def evaluate_checkpoint(
     top_p: float = 0.95,
     use_4bit: bool = True,
     bf16: bool = False,
-    relevance_backend: str = "embedding",
+    relevance_backend: str = "cross_encoder",
     relevance_lambda: float = 0.8,
     cache_path: Optional[str] = None,
     mailto: Optional[str] = None,
@@ -204,7 +204,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--use-4bit", action="store_true", default=True)
     p.add_argument("--no-4bit", dest="use_4bit", action="store_false")
     p.add_argument("--bf16", action="store_true", default=False)
-    p.add_argument("--relevance-backend", type=str, default="embedding", choices=["embedding", "lexical"])
+    p.add_argument("--relevance-backend", type=str, default="cross_encoder", choices=["cross_encoder", "embedding", "lexical"])
     p.add_argument("--relevance-lambda", type=float, default=0.8)
     p.add_argument("--cache-path", type=str, default=None)
     p.add_argument("--mailto", type=str, default=None)

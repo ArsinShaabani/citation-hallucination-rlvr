@@ -97,7 +97,8 @@ reward:
   uncited_sentence_penalty: 0.1
   zero_citation_floor: -1.0
   relevance_lambda: 0.8
-  relevance_model: "BAAI/bge-small-en-v1.5"
+  relevance_backend: "cross_encoder"
+  relevance_model: "cross-encoder/ms-marco-MiniLM-L-6-v2"
   relevance_min_cos: 0.25
   relevance_max_cos: 0.75
   question_weight: 0.6
