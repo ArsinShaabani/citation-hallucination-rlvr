@@ -53,9 +53,9 @@ presets:
     logging_steps: 10
     gradient_checkpointing: true
 
-  # تنظیمات دقیق مقاله اصلی روی کارت A100 (40 یا 80 گیگابایت)
+  # تنظیمات بهینه برای کارت A100 (سازگار با هر دو نسخه 40GB و 80GB در دقت bf16)
   a100_8b_paper:
-    model_name: "meta-llama/Llama-3.1-8B-Instruct"
+    model_name: "Qwen/Qwen2.5-7B-Instruct"
     use_4bit: false
     bf16: true
     fp16: false
@@ -69,15 +69,15 @@ presets:
     num_generations: 4
     per_device_train_batch_size: 4
     gradient_accumulation_steps: 1
-    max_prompt_length: 512
-    max_completion_length: 1500
+    max_prompt_length: 384
+    max_completion_length: 768
     temperature: 0.8
     top_p: 0.95
     beta: 0.04
-    max_steps: 1000
-    save_steps: 250
-    eval_steps: 250
-    logging_steps: 10
+    max_steps: 300
+    save_steps: 100
+    eval_steps: 100
+    logging_steps: 5
     gradient_checkpointing: true
 
 # تنظیمات اعتبارسنج قطعی CrossRef و OpenAlex
