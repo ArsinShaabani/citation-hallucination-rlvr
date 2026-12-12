@@ -69,6 +69,9 @@ def run_grpo_training(
         if vram_gb < 32.0:
             print(f"[Auto] حافظه GPU برابر {vram_gb:.1f}GB است؛ فعال‌سازی خودکار 4-bit QLoRA (bf16) برای جلوگیری از OOM.")
             preset["use_4bit"] = True
+            if max_steps > 80:
+                print(f"[Auto] تنظیم گام‌های آموزش از {max_steps} به 80 روی کارت 24GB برای تکمیل مطمئن هر دو آزمایش.")
+                max_steps = 80
 
     os.makedirs(output_dir, exist_ok=True)
     cache_file = cache_path or os.path.join(output_dir, "verifier_cache.jsonl")
