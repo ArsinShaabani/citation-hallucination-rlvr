@@ -1,0 +1,27 @@
+# Core PyTorch & HuggingFace RLVR Stack
+torch>=2.2.0
+transformers>=4.46.0
+trl>=0.14.0
+peft>=0.13.0
+accelerate>=1.0.0
+bitsandbytes>=0.44.0
+datasets>=3.0.0
+
+# Semantic Relevance Scorer (Novelty: Relevance-Aware RLVR)
+sentence-transformers>=3.0.0
+
+# Citation Verification & Fuzzy Matching
+requests>=2.31.0
+rapidfuzz>=3.9.0
+
+# Data Analysis, Statistics & Plotting
+numpy>=1.26.0
+scipy>=1.12.0
+pandas>=2.2.0
+matplotlib>=3.8.0
+seaborn>=0.13.0
+pyyaml>=6.0.1
+tqdm>=4.66.0
+
+# Testing
+pytest>=8.0.0

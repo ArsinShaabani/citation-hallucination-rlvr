@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model checkpoints, large weights & caches (keep small summary JSON/CSV/PNGs if desired)
+outputs/*/checkpoint-*/
+outputs/*/final_adapter/
+outputs/**/*.safetensors
+outputs/**/*.bin
+outputs/**/*.pt
+outputs/**/verifier_cache.jsonl
+outputs/shared_verifier_cache.jsonl
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
