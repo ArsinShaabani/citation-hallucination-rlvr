@@ -63,6 +63,13 @@ def run_grpo_training(
     save_steps = save_steps_override or preset["save_steps"]
     eff_lambda = relevance_lambda if relevance_lambda is not None else float(rew_cfg["relevance_lambda"])
 
+    # اگر کارت گرافیک حافظه کمتر از 32GB داشته باشد (مثل L4-24GB)، برای جلوگیری از OOM خودکار QLoRA 4-bit فعال می‌شود
+    if torch.cuda.is_available() and not preset.get("use_4bit", False):
+        vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+        if vram_gb < 32.0:
+            print(f"[Auto] حافظه GPU برابر {vram_gb:.1f}GB است؛ فعال‌سازی خودکار 4-bit QLoRA (bf16) برای جلوگیری از OOM.")
+            preset["use_4bit"] = True
+
     os.makedirs(output_dir, exist_ok=True)
     cache_file = cache_path or os.path.join(output_dir, "verifier_cache.jsonl")
     reward_log = os.path.join(output_dir, "reward_telemetry.jsonl")
