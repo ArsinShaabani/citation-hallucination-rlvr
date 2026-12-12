@@ -1,24 +1,6 @@
-"""
-Reward Functions for Citation-Hallucination RLVR.
-
-Implements:
-1. Baseline Paper Reward (Goyal, 2026 — Equation 1, existence-only, lambda=0):
-       R_exist = (N_valid - 2 * N_invalid) / N - 0.1 * (k / |S|)
-   with R = -1.0 when N = 0. Range: [-2.1, +1.0].
-
-2. Proposed Novelty Reward (Relevance-Aware RLVR, lambda in (0, 1]):
-       R_rel = (sum_{i in Valid} [(1 - lambda) + lambda * rel_i] - 2 * N_invalid) / N
-               - 0.1 * (k / |S|)
-   with R = -1.0 when N = 0. Range: [-2.1, +1.0].
-
-Key Mathematical Properties:
-- Setting lambda = 0 recovers Equation 1 identically (clean ablation!).
-- Bounded in [-2.1, +1.0] regardless of lambda -> low gradient variance.
-- Fabricated citations always receive -2 (so hallucinating is never better than
-  citing a real paper).
-- Valid-but-off-topic citations (rel_i -> 0) earn only (1 - lambda) instead of +1,
-  suppressing canonical off-topic drift (e.g. CBD anxiety papers for liver enzymes).
-"""
+# محاسبه تابع پاداش یادگیری تقویتی (هم حالت مقاله اصلی و هم حالت حساس به ارتباط معنایی)
+# حالت مقاله اصلی (lambda=0):   R = (N_valid - 2*N_invalid)/N - 0.1*(k/|S|)
+# حالت پیشنهادی (lambda>0):     هر مرجع معتبر به اندازه (1-lambda) + lambda*rel_i پاداش می‌گیرد
 
 from __future__ import annotations
 
@@ -29,15 +11,14 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from src.parser import ParsedOutput, parse_model_output
+from src.parser import parse_model_output
 from src.relevance import BaseRelevanceScorer
-from src.verifier import DeterministicCitationVerifier, VerificationResult
+from src.verifier import DeterministicCitationVerifier
 
 
 @dataclass
 class CitationScoreDetail:
-    """Per-citation breakdown combining existence verification and semantic relevance."""
-
+    # جزئیات بررسی هر رفرنس در یک پاسخ
     ref_id: int
     raw_text: str
     is_valid: bool
@@ -55,8 +36,7 @@ class CitationScoreDetail:
 
 @dataclass
 class RolloutEvaluation:
-    """Complete verification and reward breakdown for a single model rollout."""
-
+    # خروجی کامل ارزیابی و پاداش یک پاسخ تولیدشده توسط مدل
     question: str
     completion: str
     num_refs: int
@@ -79,8 +59,7 @@ class RolloutEvaluation:
     citations: List[CitationScoreDetail] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
-        d = asdict(self)
-        return d
+        return asdict(self)
 
 
 def compute_rewards_from_counts(
@@ -93,45 +72,38 @@ def compute_rewards_from_counts(
     uncited_sentence_penalty: float = 0.1,
     zero_citation_floor: float = -1.0,
 ) -> tuple[float, float]:
-    """
-    Pure mathematical core computing both (R_exist, R_rel).
-
-    Returns:
-        (existence_reward, relevance_reward)
-    """
+    # محاسبه همزمان پاداش مقاله اصلی (R_exist) و پاداش پیشنهادی (R_rel) در بازه [-2.1, +1.0]
     n_valid = len(valid_relevances)
     n_total = n_valid + num_invalid
 
+    # اگر مدل هیچ مرجعی ندهد، کف پاداش (-1) اعمال می‌شود تا از طفره‌روی جلوگیری شود
     if n_total == 0:
         return zero_citation_floor, zero_citation_floor
 
-    uncited_ratio = (uncited_sentences / total_sentences) if total_sentences > 0 else 0.0
-    uncited_term = uncited_sentence_penalty * uncited_ratio
+    uncited_term = uncited_sentence_penalty * (
+        (uncited_sentences / total_sentences) if total_sentences > 0 else 0.0
+    )
 
-    # Baseline Equation 1 (existence-only, lambda = 0)
+    # معادله (1) مقاله اصلی
     r_exist = (n_valid - invalid_penalty_weight * num_invalid) / n_total - uncited_term
 
-    # Novelty: Relevance-Aware RLVR
-    weighted_valid_sum = sum(
+    # معادله توسعه‌یافته ما با لحاظ کردن ارتباط معنایی هر مرجع معتبر
+    weighted_valid = sum(
         (1.0 - relevance_lambda) + relevance_lambda * max(0.0, min(1.0, rel))
         for rel in valid_relevances
     )
-    r_rel = (weighted_valid_sum - invalid_penalty_weight * num_invalid) / n_total - uncited_term
-
+    r_rel = (weighted_valid - invalid_penalty_weight * num_invalid) / n_total - uncited_term
     return float(r_exist), float(r_rel)
 
 
 class CitationRewardEngine:
-    """
-    End-to-end evaluator turning (question, completion) -> RolloutEvaluation.
-    Used both inside TRL GRPOTrainer and during MedAESQA checkpoint evaluation.
-    """
+    # ترکیب پارسر + اعتبارسنج + امتیازدهنده ارتباط معنایی برای تولید پاداش هر پاسخ
 
     def __init__(
         self,
         verifier: DeterministicCitationVerifier,
         relevance_scorer: Optional[BaseRelevanceScorer] = None,
-        reward_mode: str = "existence",  # "existence" or "relevance"
+        reward_mode: str = "existence",
         relevance_lambda: float = 0.8,
         invalid_penalty_weight: float = 2.0,
         uncited_sentence_penalty: float = 0.1,
@@ -140,9 +112,9 @@ class CitationRewardEngine:
         max_verify_workers: int = 4,
     ) -> None:
         if reward_mode not in ("existence", "relevance"):
-            raise ValueError(f"reward_mode must be 'existence' or 'relevance', got {reward_mode!r}")
+            raise ValueError(f"Invalid reward_mode: {reward_mode}")
         if reward_mode == "relevance" and relevance_scorer is None:
-            raise ValueError("relevance_scorer is required when reward_mode='relevance'")
+            raise ValueError("برای حالت relevance باید relevance_scorer تنظیم شود.")
 
         self.verifier = verifier
         self.relevance_scorer = relevance_scorer
@@ -155,28 +127,26 @@ class CitationRewardEngine:
         self.max_verify_workers = max_verify_workers
 
     def evaluate_rollout(self, question: str, completion: str) -> RolloutEvaluation:
-        parsed: ParsedOutput = parse_model_output(completion)
-        verifications: List[VerificationResult] = self.verifier.verify_references(
-            parsed.references,
-            max_workers=self.max_verify_workers,
+        parsed = parse_model_output(completion)
+        verifications = self.verifier.verify_references(
+            parsed.references, max_workers=self.max_verify_workers
         )
 
         valid_relevances: List[float] = []
-        citation_details: List[CitationScoreDetail] = []
+        details: List[CitationScoreDetail] = []
         num_invalid = 0
         off_topic_valid = 0
-        explicit_doi_count = 0
-        doi_mismatch_count = 0
+        explicit_doi = 0
+        doi_mismatch = 0
 
         for ref, ver in zip(parsed.references, verifications):
             if ref.has_doi:
-                explicit_doi_count += 1
+                explicit_doi += 1
             if ver.doi_mismatch:
-                doi_mismatch_count += 1
+                doi_mismatch += 1
 
             rel_score = 0.0
             is_off_topic = False
-
             if ver.is_valid:
                 if self.relevance_scorer is not None:
                     claims = parsed.claims_by_ref_id.get(ref.ref_id, [])
@@ -190,7 +160,7 @@ class CitationRewardEngine:
             else:
                 num_invalid += 1
 
-            citation_details.append(
+            details.append(
                 CitationScoreDetail(
                     ref_id=ref.ref_id,
                     raw_text=ref.raw_text,
@@ -221,13 +191,6 @@ class CitationRewardEngine:
 
         active = r_exist if self.reward_mode == "existence" else r_rel
         n_total = len(parsed.references)
-        halluc_rate = (num_invalid / n_total) if n_total > 0 else None
-        mean_rel = (
-            sum(valid_relevances) / len(valid_relevances)
-            if (valid_relevances and self.relevance_scorer is not None)
-            else None
-        )
-
         return RolloutEvaluation(
             question=question,
             completion=completion,
@@ -241,23 +204,26 @@ class CitationRewardEngine:
             active_reward=active,
             reward_mode=self.reward_mode,
             relevance_lambda=self.relevance_lambda,
-            hallucination_rate=halluc_rate,
-            mean_valid_relevance=mean_rel,
+            hallucination_rate=(num_invalid / n_total) if n_total > 0 else None,
+            mean_valid_relevance=(
+                sum(valid_relevances) / len(valid_relevances)
+                if (valid_relevances and self.relevance_scorer is not None)
+                else None
+            ),
             off_topic_valid_count=off_topic_valid,
-            explicit_doi_count=explicit_doi_count,
-            doi_mismatch_count=doi_mismatch_count,
+            explicit_doi_count=explicit_doi,
+            doi_mismatch_count=doi_mismatch,
             dangling_inline_ids=parsed.id_mismatch_count,
             stuffed_sentences=parsed.stuffed_sentence_count,
-            citations=citation_details,
+            citations=details,
         )
 
 
 def _extract_text(item: Any, role_filter: Optional[str] = None) -> str:
-    """Normalize TRL prompt/completion (plain string or chat message list) to text."""
+    # تبدیل فرمت‌های مختلف ورودی TRL (رشته ساده یا لیست پیام‌های چت) به متن
     if isinstance(item, str):
         return item
     if isinstance(item, list):
-        # Conversational format: [{"role": "...", "content": "..."}]
         parts = [
             m.get("content", "")
             for m in item
@@ -274,19 +240,11 @@ def _extract_text(item: Any, role_filter: Optional[str] = None) -> str:
 
 
 def make_trl_reward_func(
-    engine: CitationRewardEngine,
-    log_path: Optional[str] = None,
+    engine: CitationRewardEngine, log_path: Optional[str] = None
 ) -> Callable[..., List[float]]:
-    """
-    Create a plain Python callable compatible with HuggingFace TRL GRPOTrainer's
-    `reward_funcs` argument (Section 3.3 of Goyal, 2026).
-
-    Logs per-step diagnostics (rewards, hallucination rate, relevance, DOI ratio,
-    within-group std, degenerate group flag) to `log_path` if provided.
-    """
-    step_counter = {"step": 0}
+    # ساخت تابع پاداش سازگار با GRPOTrainer کتابخانه TRL همراه با ثبت لاگ هر گام
+    step_state = {"step": 0}
     lock = threading.Lock()
-
     if log_path:
         os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
 
@@ -300,43 +258,37 @@ def make_trl_reward_func(
         rewards: List[float] = []
         evals: List[RolloutEvaluation] = []
 
-        for idx, (prompt_item, comp_item) in enumerate(zip(prompts, completions)):
+        for i, (p_item, c_item) in enumerate(zip(prompts, completions)):
             q_text = (
-                question[idx]
-                if (question is not None and idx < len(question))
-                else _extract_text(prompt_item, role_filter="user")
+                question[i]
+                if (question is not None and i < len(question))
+                else _extract_text(p_item, role_filter="user")
             )
-            c_text = _extract_text(comp_item)
-            ev = engine.evaluate_rollout(q_text, c_text)
+            ev = engine.evaluate_rollout(q_text, _extract_text(c_item))
             evals.append(ev)
             rewards.append(ev.active_reward)
 
-        elapsed = time.time() - t0
         if log_path and evals:
+            elapsed = time.time() - t0
             with lock:
-                step_counter["step"] += 1
-                n_r = len(rewards)
-                mean_r = sum(rewards) / n_r
-                var_r = sum((r - mean_r) ** 2 for r in rewards) / max(1, n_r)
-                std_r = var_r ** 0.5
-                is_degenerate = all(abs(r - rewards[0]) < 1e-6 for r in rewards)
-
+                step_state["step"] += 1
+                n = len(rewards)
+                mean_r = sum(rewards) / n
+                std_r = (sum((r - mean_r) ** 2 for r in rewards) / n) ** 0.5
                 valid_sum = sum(e.num_valid for e in evals)
                 invalid_sum = sum(e.num_invalid for e in evals)
                 total_refs = valid_sum + invalid_sum
                 rel_vals = [e.mean_valid_relevance for e in evals if e.mean_valid_relevance is not None]
 
-                record = {
-                    "call_step": step_counter["step"],
-                    "timestamp": time.time(),
+                log_row = {
+                    "call_step": step_state["step"],
                     "elapsed_sec": round(elapsed, 2),
-                    "batch_size": n_r,
                     "reward_mode": engine.reward_mode,
                     "mean_active_reward": round(mean_r, 4),
-                    "mean_existence_reward": round(sum(e.existence_reward for e in evals) / n_r, 4),
-                    "mean_relevance_reward": round(sum(e.relevance_reward for e in evals) / n_r, 4),
+                    "mean_existence_reward": round(sum(e.existence_reward for e in evals) / n, 4),
+                    "mean_relevance_reward": round(sum(e.relevance_reward for e in evals) / n, 4),
                     "within_batch_std": round(std_r, 4),
-                    "is_degenerate": is_degenerate,
+                    "is_degenerate": all(abs(r - rewards[0]) < 1e-6 for r in rewards),
                     "total_refs": total_refs,
                     "valid_refs": valid_sum,
                     "invalid_refs": invalid_sum,
@@ -347,8 +299,7 @@ def make_trl_reward_func(
                     "api_calls": engine.verifier.api_calls,
                 }
                 with open(log_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
-
+                    f.write(json.dumps(log_row, ensure_ascii=False) + "\n")
         return rewards
 
     citation_reward_func.__name__ = f"citation_{engine.reward_mode}_reward"

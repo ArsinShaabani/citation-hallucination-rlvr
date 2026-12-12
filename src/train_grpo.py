@@ -1,19 +1,5 @@
-"""
-GRPO + (Q)LoRA Training Script for Citation-Hallucination RLVR.
-
-Supports both:
-  1. Baseline paper method: `--reward-mode existence` (Goyal, 2026 — Eq. 1)
-  2. Proposed novelty method: `--reward-mode relevance` (Relevance-Aware RLVR)
-
-Also supports both LR schedules from Section 3.3:
-  - Linear decay from scratch (default)
-  - Constant-LR continuation (`--resume-from-checkpoint ... --constant-lr 1.25e-6`)
-
-Hardware presets in `configs/presets.yaml`:
-  - `colab_t4_fast` : Colab Free / Kaggle T4 (16GB VRAM, 4-bit QLoRA)
-  - `colab_l4_3b`   : Colab Pro L4 (24GB VRAM, LLaMA-3.2-3B-Instruct)
-  - `a100_8b_paper` : A100-80GB (LLaMA-3.1-8B-Instruct, exact paper config)
-"""
+# اسکریپت آموزش مدل با الگوریتم GRPO و آداپتور (Q)LoRA
+# پشتیبانی از هر دو حالت پاداش: existence (مقاله اصلی) و relevance (نوآوری ما)
 
 from __future__ import annotations
 
@@ -41,10 +27,9 @@ def load_config(config_path: str) -> Dict[str, Any]:
         return yaml.safe_load(f)
 
 
-def _filter_supported_kwargs(cls: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Filter kwargs to those accepted by `cls.__init__` across TRL versions."""
-    sig = inspect.signature(cls.__init__)
-    params = sig.parameters
+def _keep_valid_kwargs(cls: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    # فیلتر کردن آرگومان‌های سازگار با نسخه نصب‌شده TRL روی Colab/Kaggle
+    params = inspect.signature(cls.__init__).parameters
     if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
         return kwargs
     return {k: v for k, v in kwargs.items() if k in params}
@@ -68,11 +53,7 @@ def run_grpo_training(
     mailto: Optional[str] = None,
     seed: int = 42,
 ) -> str:
-    """Launch GRPO + (Q)LoRA fine-tuning and return the final adapter path."""
     cfg = load_config(config_path)
-    if preset_name not in cfg["presets"]:
-        raise ValueError(f"Unknown preset {preset_name!r}. Available: {list(cfg['presets'].keys())}")
-
     preset = dict(cfg["presets"][preset_name])
     ver_cfg = cfg["verifier"]
     rew_cfg = cfg["reward"]
@@ -84,20 +65,20 @@ def run_grpo_training(
 
     os.makedirs(output_dir, exist_ok=True)
     cache_file = cache_path or os.path.join(output_dir, "verifier_cache.jsonl")
-    reward_log_file = os.path.join(output_dir, "reward_telemetry.jsonl")
+    reward_log = os.path.join(output_dir, "reward_telemetry.jsonl")
 
-    # 1. Load & filter COVID-QA training questions
-    print(f"[Data] Loading COVID-QA questions (start={train_start_index}, max={train_max_questions})...")
-    train_records = load_covid_qa_train(
+    # 1. بارگذاری و فیلتر کردن سؤالات آموزشی COVID-QA
+    print(f"[Data] بارگذاری COVID-QA (start={train_start_index}, max={train_max_questions})...")
+    train_data = load_covid_qa_train(
         max_questions=train_max_questions,
         start_index=train_start_index,
         seed=seed,
         apply_filter=True,
     )
-    train_dataset = Dataset.from_list(train_records)
-    print(f"[Data] Loaded {len(train_dataset)} filtered broad-synthesis questions.")
+    train_dataset = Dataset.from_list(train_data)
+    print(f"[Data] تعداد سؤالات آماده آموزش: {len(train_dataset)}")
 
-    # 2. Build Verifier + Optional Relevance Scorer + Reward Function
+    # 2. ساخت اعتبارسنج قطعی و (در حالت relevance) امتیازدهنده ارتباط معنایی
     verifier = DeterministicCitationVerifier(
         mailto=mailto or ver_cfg["mailto"],
         cache_path=cache_file,
@@ -112,9 +93,9 @@ def run_grpo_training(
 
     rel_scorer = None
     if reward_mode == "relevance":
-        # Keep relevance embedding model on CPU when VRAM is tight (16GB T4)
+        # در حالت 4-bit مدل Embedding را روی CPU می‌گذاریم تا حافظه GPU برای GRPO آزاد بماند
         rel_device = "cpu" if preset.get("use_4bit", False) else ("cuda" if torch.cuda.is_available() else "cpu")
-        print(f"[Relevance] Loading {relevance_backend} scorer ({rew_cfg['relevance_model']}) on {rel_device}...")
+        print(f"[Relevance] بارگذاری مدل {rew_cfg['relevance_model']} روی {rel_device}...")
         rel_scorer = create_relevance_scorer(
             backend=relevance_backend,
             model_name=rew_cfg["relevance_model"],
@@ -125,7 +106,7 @@ def run_grpo_training(
             max_cos=rew_cfg["relevance_max_cos"],
         )
 
-    reward_engine = CitationRewardEngine(
+    engine = CitationRewardEngine(
         verifier=verifier,
         relevance_scorer=rel_scorer,
         reward_mode=reward_mode,
@@ -135,10 +116,10 @@ def run_grpo_training(
         zero_citation_floor=rew_cfg["zero_citation_floor"],
         off_topic_threshold=rew_cfg["off_topic_threshold"],
     )
-    reward_func = make_trl_reward_func(reward_engine, log_path=reward_log_file)
+    reward_func = make_trl_reward_func(engine, log_path=reward_log)
 
-    # 3. Load Tokenizer & Base Model (4-bit QLoRA or bf16 LoRA)
-    print(f"[Model] Loading tokenizer & model: {model_name} (4-bit={preset['use_4bit']})")
+    # 3. بارگذاری مدل پایه و توکنایزر (با کوانتیزاسیون 4-bit یا دقت bf16)
+    print(f"[Model] بارگذاری {model_name} (4-bit={preset['use_4bit']})...")
     tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -159,14 +140,15 @@ def run_grpo_training(
     model = AutoModelForCausalLM.from_pretrained(model_name, **model_kwargs)
     model.config.use_cache = False
     if preset.get("use_4bit", False):
+        # آماده‌سازی مدل کوانتیزه‌شده برای یادگیری گرادیان با QLoRA
         model = prepare_model_for_kbit_training(
-            model,
-            use_gradient_checkpointing=bool(preset.get("gradient_checkpointing", True)),
+            model, use_gradient_checkpointing=bool(preset.get("gradient_checkpointing", True))
         )
 
+    # تنظیم LoRA (یا ادامه آموزش از چک‌پوینت قبلی برای آزمایش cont750)
     peft_config: Optional[LoraConfig] = None
     if resume_adapter_path:
-        print(f"[PEFT] Resuming LoRA adapter from {resume_adapter_path} for continuation run...")
+        print(f"[PEFT] ادامه آموزش از آداپتور: {resume_adapter_path}")
         model = PeftModel.from_pretrained(model, resume_adapter_path, is_trainable=True)
     else:
         peft_config = LoraConfig(
@@ -178,11 +160,11 @@ def run_grpo_training(
             task_type="CAUSAL_LM",
         )
 
-    # 4. Configure GRPOTrainer (Section 3.3 + TRL cross-version safety)
+    # 4. تنظیم پارامترهای GRPOTrainer
     lr = constant_lr if constant_lr is not None else float(preset["learning_rate"])
     lr_sched = "constant" if constant_lr is not None else preset["lr_scheduler_type"]
 
-    raw_grpo_kwargs: Dict[str, Any] = {
+    grpo_kwargs = {
         "output_dir": output_dir,
         "learning_rate": lr,
         "lr_scheduler_type": lr_sched,
@@ -206,21 +188,19 @@ def run_grpo_training(
         "report_to": "none",
         "save_total_limit": 6,
     }
-    grpo_args = GRPOConfig(**_filter_supported_kwargs(GRPOConfig, raw_grpo_kwargs))
+    grpo_args = GRPOConfig(**_keep_valid_kwargs(GRPOConfig, grpo_kwargs))
 
-    # Save exact experiment manifest for reproducibility
+    # ذخیره مشخصات کامل اجرا برای بازتولیدپذیری و گزارش نهایی
     manifest = {
         "preset": preset_name,
         "model_name": model_name,
         "reward_mode": reward_mode,
         "relevance_lambda": eff_lambda if reward_mode == "relevance" else 0.0,
-        "relevance_backend": relevance_backend if reward_mode == "relevance" else None,
         "learning_rate": lr,
         "lr_scheduler_type": lr_sched,
         "max_steps": max_steps,
         "save_steps": save_steps,
         "resume_adapter_path": resume_adapter_path,
-        "train_start_index": train_start_index,
         "train_questions": len(train_dataset),
         "seed": seed,
     }
@@ -234,30 +214,25 @@ def run_grpo_training(
         "train_dataset": train_dataset,
         "peft_config": peft_config,
     }
-    # Handle TRL tokenizer kwarg rename (processing_class in newer TRL vs tokenizer in older)
-    trainer_sig = inspect.signature(GRPOTrainer.__init__).parameters
-    if "processing_class" in trainer_sig:
+    if "processing_class" in inspect.signature(GRPOTrainer.__init__).parameters:
         trainer_kwargs["processing_class"] = tokenizer
     else:
         trainer_kwargs["tokenizer"] = tokenizer
 
-    trainer = GRPOTrainer(**_filter_supported_kwargs(GRPOTrainer, trainer_kwargs))
+    trainer = GRPOTrainer(**_keep_valid_kwargs(GRPOTrainer, trainer_kwargs))
 
-    print(
-        f"[GRPO] Starting training: mode={reward_mode}, lambda={manifest['relevance_lambda']}, "
-        f"lr={lr} ({lr_sched}), max_steps={max_steps}, output={output_dir}"
-    )
+    print(f"[GRPO] شروع آموزش | mode={reward_mode} | lr={lr} ({lr_sched}) | steps={max_steps}")
     trainer.train()
 
     final_dir = os.path.join(output_dir, "final_adapter")
     trainer.save_model(final_dir)
     tokenizer.save_pretrained(final_dir)
-    print(f"[GRPO] Done! Final adapter saved to: {final_dir}")
+    print(f"[GRPO] آموزش تمام شد. آداپتور نهایی در {final_dir} ذخیره شد.")
     return final_dir
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Train LLM to reduce citation hallucinations via GRPO.")
+    p = argparse.ArgumentParser(description="آموزش GRPO برای کاهش توهم ارجاع در LLM")
     p.add_argument("--preset", type=str, default="colab_t4_fast", choices=["colab_t4_fast", "colab_l4_3b", "a100_8b_paper"])
     p.add_argument("--config", type=str, default="configs/presets.yaml")
     p.add_argument("--reward-mode", type=str, default="existence", choices=["existence", "relevance"])
@@ -267,8 +242,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--model-name", type=str, default=None)
     p.add_argument("--max-steps", type=int, default=None)
     p.add_argument("--save-steps", type=int, default=None)
-    p.add_argument("--resume-adapter", type=str, default=None, help="Adapter checkpoint for cont750 continuation")
-    p.add_argument("--constant-lr", type=float, default=None, help="Set constant LR (e.g. 1.25e-6 for cont750)")
+    p.add_argument("--resume-adapter", type=str, default=None)
+    p.add_argument("--constant-lr", type=float, default=None)
     p.add_argument("--train-start-index", type=int, default=0)
     p.add_argument("--train-max-questions", type=int, default=1000)
     p.add_argument("--cache-path", type=str, default=None)

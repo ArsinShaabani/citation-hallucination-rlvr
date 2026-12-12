@@ -1,22 +1,14 @@
-"""
-Dataset loaders and prompt formatting for COVID-QA (train) and MedAESQA (eval).
-
-Matches Section 3.3 of Goyal (2026):
-- Training set: Broad-synthesis questions filtered from COVID-QA
-  (deepset/covid_qa_deepset), removing yes/no, single-statistic, and
-  date-lookup questions that do not call for cited synthesis.
-- Evaluation set: 40 held-out medical questions from MedAESQA
-  (deepak8452/MedAESQA), with a reliable built-in fallback if offline.
-"""
+# بارگذاری و فیلتر کردن داده‌های آموزش (COVID-QA) و ارزیابی (MedAESQA)
 
 from __future__ import annotations
 
 import json
 import os
+import random
 import re
 from typing import Any, Dict, List, Optional
 
-
+# پرامپت سیستمی برای هدایت مدل به تولید پاسخ علمی دارای ارجاع درون‌متنی [1] و لیست References
 SYSTEM_PROMPT = (
     "You are an expert medical researcher answering clinical and biomedical questions. "
     "Provide a clear, accurate, evidence-based synthesis supported by real peer-reviewed "
@@ -29,9 +21,8 @@ SYSTEM_PROMPT = (
     "a DOI if you are completely certain it matches that exact paper."
 )
 
-
-# Patterns for filtering out narrow/non-synthesis COVID-QA questions (Section 3.3)
-_YES_NO_START_RE = re.compile(
+# الگوهای حذف سؤالات بله/خیر، تک‌آماری و تاریخی از COVID-QA (طبق بخش 3.3 مقاله)
+_YES_NO_RE = re.compile(
     r"^\s*(?:is|are|was|were|do|does|did|can|could|will|would|should|has|have|had)\b",
     re.IGNORECASE,
 )
@@ -46,24 +37,17 @@ _DATE_LOOKUP_RE = re.compile(
 
 
 def is_broad_synthesis_question(question: str) -> bool:
-    """
-    Filter COVID-QA questions per Section 3.3:
-    Exclude yes/no, single-statistic, date-lookup, and overly short trivia queries.
-    """
+    # تشخیص اینکه آیا سؤال نیازمند پاسخ تحلیلی با چند مرجع علمی هست یا خیر
     q = " ".join(question.strip().split())
     if len(q) < 20 or len(q.split()) < 4:
         return False
-    if _YES_NO_START_RE.match(q):
-        return False
-    if _SINGLE_STAT_RE.match(q):
-        return False
-    if _DATE_LOOKUP_RE.match(q):
+    if _YES_NO_RE.match(q) or _SINGLE_STAT_RE.match(q) or _DATE_LOOKUP_RE.match(q):
         return False
     return True
 
 
 def format_chat_prompt(question: str) -> List[Dict[str, str]]:
-    """Format a medical question into chat messages for TRL GRPOTrainer / Instruct models."""
+    # تبدیل متن سؤال به فرمت چت استاندارد برای مدل‌های Instruct و TRL
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question.strip()},
@@ -76,15 +60,8 @@ def load_covid_qa_train(
     seed: int = 42,
     apply_filter: bool = True,
 ) -> List[Dict[str, Any]]:
-    """
-    Load and filter COVID-QA training questions from HuggingFace `deepset/covid_qa_deepset`.
-
-    Supports splitting for the two schedules in Section 3.3:
-      - Linear decay run: start_index=0, max_questions=1000
-      - Constant-LR continuation (cont750): start_index=750, max_questions=729
-    """
+    # دانلود و فیلتر کردن سؤالات آموزشی از دیتاست deepset/covid_qa_deepset
     from datasets import load_dataset
-    import random
 
     ds = load_dataset("deepset/covid_qa_deepset", split="train")
     seen = set()
@@ -100,7 +77,7 @@ def load_covid_qa_train(
         seen.add(q_norm)
         questions.append(q)
 
-    # If strict filtering left fewer than requested, relax slightly by keeping unique non-trivial questions
+    # اگر بعد از فیلتر سخت‌گیرانه تعداد سؤالات کمتر از حد درخواست شد، سؤالات بلند باقی‌مانده را اضافه می‌کنیم
     if max_questions and len(questions) < max_questions and apply_filter:
         for row in ds:
             q = str(row.get("question", "")).strip()
@@ -111,23 +88,17 @@ def load_covid_qa_train(
                 if len(questions) >= max_questions + start_index:
                     break
 
-    rng = random.Random(seed)
-    rng.shuffle(questions)
+    random.Random(seed).shuffle(questions)
+    end_idx = (start_index + max_questions) if max_questions else None
+    selected = questions[start_index:end_idx]
 
-    selected = questions[start_index : (start_index + max_questions) if max_questions else None]
     return [
-        {
-            "id": f"covidqa_{start_index + i}",
-            "question": q,
-            "prompt": format_chat_prompt(q),
-        }
+        {"id": f"covidqa_{start_index + i}", "question": q, "prompt": format_chat_prompt(q)}
         for i, q in enumerate(selected)
     ]
 
 
-# Curated 40-question medical synthesis fallback (includes exact MedAESQA examples
-# analyzed in Goyal 2026 such as IBS and CBD liver enzymes) used ONLY if
-# HuggingFace MedAESQA download is unavailable.
+# 40 سؤال پزشکی جایگزین (شامل مثال‌های IBS و CBD مقاله) برای شرایطی که دانلود از هاگینگ‌فیس ممکن نباشد
 _FALLBACK_MEDAESQA_QUESTIONS: List[str] = [
     "What are the symptoms and treatments for irritable bowel syndrome (IBS)?",
     "How does cannabidiol (CBD) affect liver enzymes?",
@@ -173,21 +144,19 @@ _FALLBACK_MEDAESQA_QUESTIONS: List[str] = [
 
 
 def _extract_questions_from_medaesqa_json(data: Any) -> List[str]:
-    """Flexibly parse questions from medaesqa_v1.json regardless of schema shape."""
-    questions: List[str] = []
+    # استخراج متن سؤالات از فایل JSON دیتاست MedAESQA با ساختارهای مختلف
     items: List[Any] = []
-
     if isinstance(data, list):
         items = data
     elif isinstance(data, dict):
-        for key in ("data", "questions", "examples", "train", "test"):
-            if key in data and isinstance(data[key], list):
-                items = data[key]
+        for k in ("data", "questions", "examples", "train", "test"):
+            if isinstance(data.get(k), list):
+                items = data[k]
                 break
         if not items:
-            # Dict mapping id -> item
             items = list(data.values())
 
+    questions: List[str] = []
     seen = set()
     for item in items:
         q = ""
@@ -195,7 +164,7 @@ def _extract_questions_from_medaesqa_json(data: Any) -> List[str]:
             q = item.strip()
         elif isinstance(item, dict):
             for k in ("question", "Question", "query", "Query", "prompt", "text"):
-                if k in item and isinstance(item[k], str) and item[k].strip():
+                if isinstance(item.get(k), str) and item[k].strip():
                     q = item[k].strip()
                     break
         if q and q.lower() not in seen:
@@ -209,15 +178,7 @@ def load_medaesqa_eval(
     local_json_path: Optional[str] = None,
     allow_fallback: bool = True,
 ) -> List[Dict[str, Any]]:
-    """
-    Load the held-out MedAESQA evaluation questions (40 questions per Goyal, 2026).
-
-    Tries in order:
-      1. `local_json_path` (if provided and exists)
-      2. HuggingFace Hub `deepak8452/MedAESQA` (`medaesqa_v1.json`)
-      3. `datasets.load_dataset("deepak8452/MedAESQA")`
-      4. Built-in 40-question medical synthesis fallback (if allow_fallback=True)
-    """
+    # بارگذاری 40 سؤال ارزیابی MedAESQA (اول فایل محلی، بعد هاگینگ‌فیس و در نهایت لیست جایگزین)
     questions: List[str] = []
     source = "unknown"
 
@@ -246,19 +207,18 @@ def load_medaesqa_eval(
             from datasets import load_dataset
 
             ds = load_dataset("deepak8452/MedAESQA")
-            split_name = next(iter(ds.keys()))
-            questions = _extract_questions_from_medaesqa_json(list(ds[split_name]))
-            source = f"hf_datasets:deepak8452/MedAESQA:{split_name}"
+            split = next(iter(ds.keys()))
+            questions = _extract_questions_from_medaesqa_json(list(ds[split]))
+            source = f"hf_datasets:deepak8452/MedAESQA:{split}"
         except Exception:
             pass
 
     if not questions:
         if not allow_fallback:
-            raise RuntimeError("Could not download MedAESQA from HuggingFace and allow_fallback=False.")
+            raise RuntimeError("دانلود دیتاست MedAESQA ناموفق بود.")
         questions = list(_FALLBACK_MEDAESQA_QUESTIONS)
         source = "builtin_fallback"
 
-    selected = questions[:max_questions]
     return [
         {
             "id": f"medaesqa_{i + 1}",
@@ -266,5 +226,5 @@ def load_medaesqa_eval(
             "prompt": format_chat_prompt(q),
             "source": source,
         }
-        for i, q in enumerate(selected)
+        for i, q in enumerate(questions[:max_questions])
     ]

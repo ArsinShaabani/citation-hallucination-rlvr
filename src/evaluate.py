@@ -1,15 +1,5 @@
-"""
-Evaluation Runner on Held-Out MedAESQA (40 questions x G=4 rollouts = 160 rollouts).
-
-Generates rollouts from either:
-  - An untrained base LLM (baseline), OR
-  - A base LLM + LoRA/GRPO checkpoint adapter (Existence-GRPO or Relevance-GRPO)
-
-Then runs the Deterministic Citation Verifier + Relevance Scorer + Full Six-Part
-Audit and saves:
-  - `rollouts.jsonl` (every generated completion + verified citation details)
-  - `audit_summary.json` (all aggregate, audit, mechanistic, and behavioral metrics)
-"""
+# اسکریپت ارزیابی مدل پایه یا چک‌پوینت‌های آموزش‌دیده روی مجموعه آزمون MedAESQA
+# به ازای هر سؤال G=4 پاسخ تولید می‌شود (جمعاً 160 خروجی) و هر دو معیار وجود و ارتباط معنایی محاسبه می‌گردد
 
 from __future__ import annotations
 
@@ -37,7 +27,7 @@ def load_eval_model(
     use_4bit: bool = True,
     bf16: bool = False,
 ):
-    """Load base model (and optional LoRA adapter) for batched rollout generation."""
+    # بارگذاری مدل پایه و در صورت نیاز الحاق وزن‌های LoRA آموزش‌دیده
     tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -57,7 +47,7 @@ def load_eval_model(
 
     model = AutoModelForCausalLM.from_pretrained(model_name, **kwargs)
     if adapter_path:
-        print(f"[Eval] Loading LoRA adapter from: {adapter_path}")
+        print(f"[Eval] بارگذاری آداپتور LoRA از: {adapter_path}")
         model = PeftModel.from_pretrained(model, adapter_path)
     model.eval()
     return model, tokenizer
@@ -73,12 +63,8 @@ def generate_rollouts_for_question(
     temperature: float = 0.8,
     top_p: float = 0.95,
 ) -> List[str]:
-    """Sample G independent rollouts for one MedAESQA question."""
-    prompt_text = tokenizer.apply_chat_template(
-        messages,
-        tokenize=False,
-        add_generation_prompt=True,
-    )
+    # نمونه‌برداری G پاسخ مستقل برای یک سؤال پزشکی با دمای T=0.8 و top_p=0.95
+    prompt_text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     inputs = tokenizer(prompt_text, return_tensors="pt").to(model.device)
     prompt_len = inputs["input_ids"].shape[1]
 
@@ -92,12 +78,10 @@ def generate_rollouts_for_question(
         pad_token_id=tokenizer.pad_token_id,
         eos_token_id=tokenizer.eos_token_id,
     )
-
-    completions: List[str] = []
-    for seq in outputs:
-        gen_tokens = seq[prompt_len:]
-        completions.append(tokenizer.decode(gen_tokens, skip_special_tokens=True).strip())
-    return completions
+    return [
+        tokenizer.decode(seq[prompt_len:], skip_special_tokens=True).strip()
+        for seq in outputs
+    ]
 
 
 def evaluate_checkpoint(
@@ -119,23 +103,18 @@ def evaluate_checkpoint(
     medaesqa_json: Optional[str] = None,
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Run full MedAESQA evaluation and save detailed JSONL + audit summary JSON."""
     torch.manual_seed(seed)
     os.makedirs(output_dir, exist_ok=True)
 
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
-    ver_cfg = cfg["verifier"]
-    rew_cfg = cfg["reward"]
+    ver_cfg, rew_cfg = cfg["verifier"], cfg["reward"]
 
     questions = load_medaesqa_eval(
-        max_questions=num_questions,
-        local_json_path=medaesqa_json,
-        allow_fallback=True,
+        max_questions=num_questions, local_json_path=medaesqa_json, allow_fallback=True
     )
-    print(f"[Eval] Loaded {len(questions)} MedAESQA questions (source={questions[0]['source']}).")
+    print(f"[Eval] تعداد سؤالات MedAESQA: {len(questions)} (منبع: {questions[0]['source']})")
 
-    # Initialize verifier & relevance scorer (always score BOTH existence & relevance!)
     verifier = DeterministicCitationVerifier(
         mailto=mailto or ver_cfg["mailto"],
         cache_path=cache_path or os.path.join(output_dir, "verifier_cache.jsonl"),
@@ -167,48 +146,29 @@ def evaluate_checkpoint(
         off_topic_threshold=rew_cfg["off_topic_threshold"],
     )
 
-    model, tokenizer = load_eval_model(
-        model_name=model_name,
-        adapter_path=adapter_path,
-        use_4bit=use_4bit,
-        bf16=bf16,
-    )
+    model, tokenizer = load_eval_model(model_name, adapter_path, use_4bit=use_4bit, bf16=bf16)
 
-    rollout_records: List[Dict[str, Any]] = []
+    records: List[Dict[str, Any]] = []
     rollouts_path = os.path.join(output_dir, "rollouts.jsonl")
 
+    # تولید و ارزیابی پاسخ‌ها و ذخیره آنی روی فایل (تا در صورت قطع Colab اطلاعات نپرد)
     with open(rollouts_path, "w", encoding="utf-8") as fout:
-        for q_item in tqdm(questions, desc="Evaluating MedAESQA"):
+        for q_item in tqdm(questions, desc="ارزیابی روی MedAESQA"):
             completions = generate_rollouts_for_question(
-                model=model,
-                tokenizer=tokenizer,
-                messages=q_item["prompt"],
-                num_rollouts=num_rollouts,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_p=top_p,
+                model, tokenizer, q_item["prompt"], num_rollouts, max_new_tokens, temperature, top_p
             )
             for r_idx, comp in enumerate(completions):
-                ev = engine.evaluate_rollout(q_item["question"], comp)
-                rec = ev.to_dict()
+                rec = engine.evaluate_rollout(q_item["question"], comp).to_dict()
                 rec["question_id"] = q_item["id"]
                 rec["rollout_index"] = r_idx
-                rollout_records.append(rec)
+                records.append(rec)
                 fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 fout.flush()
 
-    audit_exist = run_full_audit(
-        rollout_records,
-        reward_key="existence_reward",
-        off_topic_threshold=rew_cfg["off_topic_threshold"],
-    )
-    audit_rel = run_full_audit(
-        rollout_records,
-        reward_key="relevance_reward",
-        off_topic_threshold=rew_cfg["off_topic_threshold"],
-    )
+    audit_exist = run_full_audit(records, reward_key="existence_reward", off_topic_threshold=rew_cfg["off_topic_threshold"])
+    audit_rel = run_full_audit(records, reward_key="relevance_reward", off_topic_threshold=rew_cfg["off_topic_threshold"])
 
-    full_report = {
+    report = {
         "model_name": model_name,
         "adapter_path": adapter_path,
         "num_questions": len(questions),
@@ -218,25 +178,22 @@ def evaluate_checkpoint(
     }
     summary_path = os.path.join(output_dir, "audit_summary.json")
     with open(summary_path, "w", encoding="utf-8") as f:
-        json.dump(full_report, f, indent=2, ensure_ascii=False)
+        json.dump(report, f, indent=2, ensure_ascii=False)
 
-    s = audit_exist["summary"]
-    b = audit_exist["behavioral"]
-    print("\n================ MedAESQA Evaluation Summary ================")
-    print(f"Rollouts           : {audit_exist['num_rollouts']}")
-    print(f"R_exist (Eq. 1)    : {s['mean_existence_reward']:.4f} +/- {s['sem_existence_reward']:.4f}")
-    print(f"R_rel (Novelty)    : {s['mean_relevance_reward']:.4f} +/- {s['sem_relevance_reward']:.4f}")
-    print(f"Hallucination Rate : {s['hallucination_rate'] * 100:.2f}% ({s['total_valid_refs']}/{s['total_refs']} valid)")
-    print(f"Refs / Rollout     : {s['refs_per_rollout']:.2f}")
-    print(f"Mean Relevance     : {s['mean_valid_relevance']:.3f} (Off-topic valid: {s['off_topic_valid_rate'] * 100:.1f}%)")
-    print(f"Explicit DOI Rate  : {b['explicit_doi_rate'] * 100:.1f}%")
-    print(f"Saved summary to   : {summary_path}")
-    print("=============================================================\n")
-    return full_report
+    s, b = audit_exist["summary"], audit_exist["behavioral"]
+    print("\n--- خلاصه نتایج ارزیابی روی MedAESQA ---")
+    print(f"تعداد خروجی‌ها     : {audit_exist['num_rollouts']}")
+    print(f"پاداش وجود (R)     : {s['mean_existence_reward']:.4f} +/- {s['sem_existence_reward']:.4f}")
+    print(f"پاداش معنایی (R_r) : {s['mean_relevance_reward']:.4f} +/- {s['sem_relevance_reward']:.4f}")
+    print(f"نرخ توهم ارجاع     : {s['hallucination_rate'] * 100:.2f}% ({s['total_valid_refs']}/{s['total_refs']} معتبر)")
+    print(f"میانگین ارتباط     : {s['mean_valid_relevance']:.3f} (نامرتبط از معتبرها: {s['off_topic_valid_rate'] * 100:.1f}%)")
+    print(f"نرخ DOI صریح       : {b['explicit_doi_rate'] * 100:.1f}%")
+    print(f"فایل خروجی         : {summary_path}\n")
+    return report
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Evaluate baseline or GRPO checkpoint on MedAESQA.")
+    p = argparse.ArgumentParser(description="ارزیابی مدل پایه یا چک‌پوینت GRPO روی MedAESQA")
     p.add_argument("--model-name", type=str, required=True)
     p.add_argument("--adapter-path", type=str, default=None)
     p.add_argument("--output-dir", type=str, required=True)
